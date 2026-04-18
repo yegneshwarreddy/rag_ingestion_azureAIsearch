@@ -1,0 +1,10 @@
+unstructured 
+pymupdf 
+pillow 
+pytesseract 
+sentence-transformers 
+pandas
+camelot-py[cv]
+opencv-python 
+ghostscript
+faiss-cpu
