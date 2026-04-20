@@ -7,76 +7,103 @@ from src.loaders.table_loader import extract_tables
 from src.processors.chunker import merge_elements, chunk_elements
 from src.processors.embedder import embed_chunks
 from src.processors.vector_store import FAISSStore
+import ollama
+
+# =========================
+# 1. LOAD + PROCESS ONCE
+# =========================
+print("🚀 Building RAG pipeline...")
 
 elements = load_pdf(INPUT_FILE)
 camelot_tables = extract_tables(INPUT_FILE)
 
-# DEBUG SAMPLE
-for i, el in enumerate(elements[:10]):
-    print(f"\n--- Element {i} ---")
-    print("Type:", el.category)
-    print("Text Preview:", el.text[:200])
-
 normalized = normalize_elements(elements)
-
-print(f"[NORMALIZER] Elements: {len(normalized)}")
-
-for i in range(5):
-    print(normalized[i])
-
-
-structured = classify_elements(normalized)
-
-
-tables = process_tables(camelot_tables)
-
-print("\n[TABLE SAMPLE]")
-print(tables[0])
-
 structured = classify_elements(normalized)
 
 text_elements = structured["text"]
-table_elements = structured["tables"]
 
-# ✅ Process tables
-tables = process_tables(table_elements)
+# Process tables
+tables = process_tables(camelot_tables)
 
-# ✅ Merge text + tables
+# Merge + chunk
 merged = merge_elements(text_elements, tables)
-
-# ✅ Chunk
 chunks = chunk_elements(merged)
 
-print(f"\n[CHUNKING] Total chunks: {len(chunks)}")
+print(f"✅ Chunks ready: {len(chunks)}")
 
-# Debug sample
-for i, c in enumerate(chunks[:5]):
-    print(f"\n--- CHUNK {i} ---")
-    print(c["content"][:300])
-
-# ✅ Embed
-# ✅ Generate embeddings
+# =========================
+# 2. EMBEDDINGS + FAISS
+# =========================
 embeddings = embed_chunks(chunks)
 
-print(f"\n[EMBEDDINGS] Generated {len(embeddings)} vectors")
-
-# ✅ Create FAISS index
 dim = len(embeddings[0])
 store = FAISSStore(dim)
-
 store.add(embeddings, chunks)
 
-print("[FAISS] Index built")
+print("✅ FAISS index ready")
 
+# =========================
+# 3. INTERACTIVE LOOP
+# =========================
+print("\n💬 Ask your questions (type 'exit' to quit)\n")
 
-query = "What is stock market?"
+while True:
+    user_query = input("👉 You: ")
 
-query_embedding = embed_chunks([{"content": query}])[0]
+    if user_query.lower() == "exit":
+        print("👋 Exiting RAG system...")
+        break
 
-results = store.search(query_embedding, top_k=5)
+    # 🔥 Multi-query (simple split)
+    queries = [q.strip() for q in user_query.split("and")]
 
-print("\n🔍 QUERY RESULTS:\n")
+    all_results = []
 
-for i, r in enumerate(results):
-    print(f"\n--- RESULT {i} ---")
-    print(r["content"][:300])
+    for q in queries:
+        if not q:
+            continue
+
+        q_embedding = embed_chunks([{"content": q}])[0]
+        results = store.search(q_embedding, top_k=5)
+        all_results.extend(results)
+
+    # Remove duplicates
+    unique_results = {r["content"]: r for r in all_results}.values()
+
+    # Debug (optional)
+    print("\n🔍 Retrieved Chunks:")
+    for i, r in enumerate(list(unique_results)[:3]):
+        print(f"\n--- {i} ---")
+        print(r["content"][:200])
+
+    # Build context
+    context = "\n\n".join([r["content"] for r in unique_results])
+
+    # Strict prompt
+    prompt = f"""
+You are a strict assistant.
+
+Use ONLY the provided context to answer the question.
+
+Rules:
+1. If answer is NOT present in the context → say "I don't know"
+2. Do NOT use your own knowledge
+3. Do NOT guess
+
+Context:
+{context}
+
+Question:
+{user_query}
+
+Answer:
+"""
+
+    response = ollama.chat(
+        model="mistral",
+        messages=[{"role": "user", "content": prompt}]
+    )
+
+    print("\n🤖 Answer:\n")
+    print(response["message"]["content"])
+    print("\n" + "="*50 + "\n")
