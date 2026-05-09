@@ -1,4 +1,5 @@
-unstructured 
+unstructured
+unstructured[all-docs]
 pymupdf 
 pillow 
 pytesseract 
@@ -9,3 +10,7 @@ opencv-python
 ghostscript
 faiss-cpu
 ollama
+azure-search-documents
+python-dotenv
+fastapi
+uvicorn

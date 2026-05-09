@@ -5,46 +5,90 @@ from src.processors.normalizer import normalize_elements
 from src.processors.table_processor import process_tables
 from src.loaders.table_loader import extract_tables
 from src.processors.chunker import merge_elements, chunk_elements
-from src.processors.embedder import embed_chunks
-from src.processors.vector_store import FAISSStore
+from src.processors.embedder import embed_chunks, embed_query
+# from src.processors.vector_store import FAISSStore   ###only when using local vector db
+from src.processors.azure_vector_store import AzureVectorStore
+
 import ollama
+from dotenv import load_dotenv
+import os
+import pickle
+
+load_dotenv()
+
+print("🚀 Starting RAG system...")
 
 # =========================
-# 1. LOAD + PROCESS ONCE
+# 1 + 2. INGESTION + CACHE
 # =========================
-print("🚀 Building RAG pipeline...")
 
-elements = load_pdf(INPUT_FILE)
-camelot_tables = extract_tables(INPUT_FILE)
+if os.path.exists("chunks.pkl") and os.path.exists("embeddings.pkl"):
+    print("⚡ Loading cached chunks + embeddings...")
 
-normalized = normalize_elements(elements)
-structured = classify_elements(normalized)
+    with open("chunks.pkl", "rb") as f:
+        chunks = pickle.load(f)
 
-text_elements = structured["text"]
+    with open("embeddings.pkl", "rb") as f:
+        embeddings = pickle.load(f)
 
-# Process tables
-tables = process_tables(camelot_tables)
+else:
+    print("🚀 Running full ingestion (first time)...")
 
-# Merge + chunk
-merged = merge_elements(text_elements, tables)
-chunks = chunk_elements(merged)
+    elements = load_pdf(INPUT_FILE)
 
-print(f"✅ Chunks ready: {len(chunks)}")
+    USE_TABLES = False   # 🔥 turn ON only if needed
+
+    if USE_TABLES:
+        camelot_tables = extract_tables(INPUT_FILE)
+        tables = process_tables(camelot_tables)
+    else:
+        tables = []
+
+    normalized = normalize_elements(elements)
+    structured = classify_elements(normalized)
+
+    text_elements = structured["text"]
+
+    merged = merge_elements(text_elements, tables)
+    chunks = chunk_elements(merged)
+
+    print(f"✅ Chunks ready: {len(chunks)}")
+
+    embeddings = embed_chunks(chunks)
+
+    # 🔥 SAVE CACHE
+    with open("chunks.pkl", "wb") as f:
+        pickle.dump(chunks, f)
+
+    with open("embeddings.pkl", "wb") as f:
+        pickle.dump(embeddings, f)
 
 # =========================
-# 2. EMBEDDINGS + FAISS
+# 3. VECTOR STORE SWITCH
 # =========================
-embeddings = embed_chunks(chunks)
 
-dim = len(embeddings[0])
-store = FAISSStore(dim)
-store.add(embeddings, chunks)
+USE_AZURE = True   # 🔥 toggle
 
-print("✅ FAISS index ready")
+if USE_AZURE:
+    store = AzureVectorStore()
+
+    upload_choice = input("Upload to Azure? (yes/no): ").strip().lower()
+    if upload_choice == "yes":
+        store.upload(chunks, embeddings)
+
+else:
+    from src.processors.vector_store import FAISSStore
+
+    dim = len(embeddings[0])
+    store = FAISSStore(dim)
+    store.add(embeddings, chunks)
+
+    print("✅ FAISS index ready")
 
 # =========================
-# 3. INTERACTIVE LOOP
+# 4. INTERACTIVE LOOP
 # =========================
+
 print("\n💬 Ask your questions (type 'exit' to quit)\n")
 
 while True:
@@ -54,7 +98,6 @@ while True:
         print("👋 Exiting RAG system...")
         break
 
-    # 🔥 Multi-query (simple split)
     queries = [q.strip() for q in user_query.split("and")]
 
     all_results = []
@@ -63,14 +106,23 @@ while True:
         if not q:
             continue
 
-        q_embedding = embed_chunks([{"content": q}])[0]
-        results = store.search(q_embedding, top_k=5)
-        all_results.extend(results)
+        # 🔥 Fast query embedding
+        q_embedding = embed_query(q)
+
+        # 🔥 Hybrid search (Azure)
+        results = store.search(q, q_embedding, top_k=5)
+
+        # Normalize format
+        if USE_AZURE:
+            for r in results:
+                all_results.append({"content": r})
+        else:
+            all_results.extend(results)
 
     # Remove duplicates
     unique_results = {r["content"]: r for r in all_results}.values()
 
-    # Debug (optional)
+    # Debug
     print("\n🔍 Retrieved Chunks:")
     for i, r in enumerate(list(unique_results)[:3]):
         print(f"\n--- {i} ---")
